@@ -541,17 +541,25 @@ def _collect_graph_series(
     return series
 
 
-def _normalize_width(value: float, min_value: float, max_value: float, higher_is_better: bool) -> float:
-    min_width = 10.0
+# Bars stay strictly proportional to their score; the renderer only widens sub-pixel
+# ones so a near-zero value stays visible instead of vanishing.
+MIN_BAR_WIDTH_PX = 3.0
+
+
+def _normalize_width(value: float, best_value: float, higher_is_better: bool) -> float:
+    """Return the bar width as a percentage of the track, proportional to the score.
+
+    ``best_value`` is the maximum score for a higher-is-better metric and the smallest
+    non-zero score for a lower-is-better one, so the best run always fills the track.
+    """
     if higher_is_better:
-        if max_value <= 0:
+        if best_value <= 0:
             return 100.0
-        width = (value / max_value) * 100
+        width = (value / best_value) * 100
     else:
-        positive_min = min((v for v in (min_value, max_value, value) if v > 0), default=None)
-        baseline = positive_min if positive_min is not None else (min_value if min_value != 0 else 1.0)
-        width = (baseline / value) * 100 if value else 100.0
-    return max(min_width, min(100.0, width))
+        # Lower is better, so invert the ratio. Zero is unbeatable and keeps the full bar.
+        width = (best_value / value) * 100 if value > 0 else 100.0
+    return max(0.0, min(100.0, width))
 
 
 def _svg_escape(text: str) -> str:
@@ -596,8 +604,11 @@ def _render_svg_chart(title: str, subtitle: str, bars: list[GraphBar], rule: Sco
     header_height = 54
 
     values = [bar["value"] for bar in bars]
-    max_value = max(values)
-    min_value = min(values)
+    if rule.higher_is_better:
+        best_value = max(values)
+    else:
+        # Zero is the best possible score, so anchor the scale on the smallest non-zero one.
+        best_value = min((value for value in values if value > 0), default=max(values))
 
     # A row grows with its wrapped label so long CPU/GPU names do not overlap
     # the bars below them.
@@ -613,8 +624,8 @@ def _render_svg_chart(title: str, subtitle: str, bars: list[GraphBar], rule: Sco
     bar_elements: list[str] = []
     y = header_height
     for bar, label_lines, row_height in rows:
-        width_pct = _normalize_width(bar["value"], min_value, max_value, rule.higher_is_better)
-        fill_width = (width_pct / 100.0) * track_width
+        width_pct = _normalize_width(bar["value"], best_value, rule.higher_is_better)
+        fill_width = max(MIN_BAR_WIDTH_PX, (width_pct / 100.0) * track_width)
         label_text = "".join(
             f'<tspan x="12" dy="{0 if idx == 0 else line_height}">{_svg_escape(line)}</tspan>'
             for idx, line in enumerate(label_lines)
@@ -625,8 +636,8 @@ def _render_svg_chart(title: str, subtitle: str, bars: list[GraphBar], rule: Sco
             f'fill="#0f172a">{label_text}</text>'
             f'<rect x="{left_pad}" y="4" width="{track_width}" height="{bar_height}" rx="6" '
             f'fill="#e5e7eb" />'
-            f'<rect x="{left_pad}" y="4" width="{fill_width:.1f}" height="{bar_height}" rx="6" '
-            f'fill="url(#barGradient)" />'
+            f'<rect x="{left_pad}" y="4" width="{fill_width:.1f}" height="{bar_height}" '
+            f'rx="{min(6.0, fill_width / 2):.1f}" fill="url(#barGradient)" />'
             f'<text x="{left_pad + track_width + 10}" y="{bar_height / 2 + 5}" '
             f'font-size="14" font-family="system-ui,sans-serif" font-weight="700" fill="#111827">'
             f"{_svg_escape(bar['display'])}"
